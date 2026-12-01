@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import logging
+from typing import ClassVar
 
 logger = logging.getLogger(__name__)
 
@@ -436,13 +437,48 @@ class EnergyStates:
 
 @dataclasses.dataclass
 class ErrorStates:
-    """Parsed error states from device response"""
+    """Parsed error states from device response
 
-    error_code: int = 0x8000
+    The payload carries two fault indicators:
+
+    * ``error_code`` (bytes 9-10): a 16-bit code, ``0x8000`` when all clear.
+    * ``short_code_raw`` (byte 11): the two-character code shown on the remote
+      and in the installation manuals (e.g. ``E6``, ``P8``, ``U4``), ``0x00``
+      (``A0``) when all clear. Use :attr:`short_code` for the decoded string.
+
+    The two-character encoding follows the mUART protocol documentation
+    (https://muart-group.github.io): the upper 3 bits select the letter, the
+    lower 5 bits the second character.
+    """
+
+    NO_ERROR_CODE: ClassVar[int] = 0x8000
+    _SHORT_CODE_FIRST: ClassVar[str] = "AbEFJLPU"
+    _SHORT_CODE_SECOND: ClassVar[str] = "0123456789ABCDEFOHJLPU"
+
+    error_code: int = NO_ERROR_CODE
+    short_code_raw: int = 0x00
 
     @property
     def is_abnormal_state(self) -> bool:
-        return self.error_code != 0x8000
+        return self.error_code != self.NO_ERROR_CODE or self.short_code_raw != 0x00
+
+    @property
+    def short_code(self) -> str | None:
+        """Two-character fault code (e.g. ``"E6"``), or ``None`` when no fault is reported.
+
+        Returns ``None`` as well when the byte does not map to a valid code.
+        """
+        if self.short_code_raw == 0x00:
+            return None
+        return self.decode_short_code(self.short_code_raw)
+
+    @classmethod
+    def decode_short_code(cls, raw: int) -> str | None:
+        """Decode a raw short-code byte into its two-character form (``0x46`` -> ``"E6"``)."""
+        second = raw & 0x1F
+        if not 0 <= raw <= 0xFF or second >= len(cls._SHORT_CODE_SECOND):
+            return None
+        return cls._SHORT_CODE_FIRST[(raw & 0xE0) >> 5] + cls._SHORT_CODE_SECOND[second]
 
     @staticmethod
     def is_error_states_payload(data: bytes) -> bool:
@@ -479,9 +515,12 @@ class ErrorStates:
             log_unexpected_value(cls.__name__, 6, data[6:9])
 
         obj.error_code = int.from_bytes(data[9:11], "big")
+        obj.short_code_raw = data[11]
+        if obj.short_code_raw != 0x00 and obj.short_code is None:
+            log_unexpected_value(cls.__name__, 11, data[11:12])
 
-        if data[11:-1] != b"\0\0\0\0\0\0\0\0\0\0":
-            log_unexpected_value(cls.__name__, 11, data[11:-1])
+        if data[12:-1] != b"\0\0\0\0\0\0\0\0\0":
+            log_unexpected_value(cls.__name__, 12, data[12:-1])
 
         return obj
 
